@@ -45,6 +45,7 @@ CHECK_KEYS = (
     "dropped_frames_live",  # catastrophic LIVE frame loss (mid-night stream failure)
     "oom",                # host OOM-killer fired
     "mem_pressure",       # host memory pressure (PSI) -- the pre-OOM signal
+    "disk_reclaim",       # PSI stall with plenty of RAM available: disk contention
     "udp_rcvbuf_errors",  # host UDP receive-buffer overflows climbing (udp RTSP)
     "nic_errors",         # host NIC RX errors climbing (wire/link)
     "nic_link_slow",      # camera-facing NIC negotiated below its expected speed
@@ -617,7 +618,22 @@ def evaluate_host(metrics, thresholds, disabled=()):
     full60 = metrics.get("mem_psi_full_avg60")
     avail = metrics.get("mem_available_mb")
     avail_txt = (", %d MB available" % avail) if avail is not None else ""
-    if full60 is not None and full60 > thresholds.mem_psi_full_avg60_error:
+    # A stall is only an OOM threat when memory is actually short. PSI also counts the
+    # kernel's own reclaim thread (kswapd): while bulk reads fill the page cache and
+    # every other task sleeps waiting on a saturated disk, kswapd is the only task
+    # running, and `full` climbs past 40% with most of the RAM reclaimable. MemAvailable
+    # tells the two apart, as a share of RAM so it means the same on a Pi and a big box.
+    # Unknown -> assume it is short, so the pre-OOM alert can never be lost this way.
+    total = metrics.get("mem_total_mb")
+    plentiful = (avail is not None and bool(total)
+                 and 100.0 * avail / total >= thresholds.mem_available_plentiful_pct)
+    if plentiful:
+        # Short spikes are normal during bulk reads; only a sustained stall is reported.
+        if full60 is not None and full60 > thresholds.mem_psi_full_avg60_error:
+            flag(DEGRADED, "disk_reclaim",
+                 "Heavy disk reads: page-cache reclaim stalled %.1f%% over 60s%s "
+                 "(disk contention, not an OOM risk)" % (full60, avail_txt))
+    elif full60 is not None and full60 > thresholds.mem_psi_full_avg60_error:
         flag(ERROR, "mem_pressure",
              "Sustained memory pressure: %.1f%% full-stall over 60s%s (OOM risk)"
              % (full60, avail_txt))
