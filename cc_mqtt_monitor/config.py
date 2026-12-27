@@ -217,7 +217,7 @@ class Thresholds:
     mem_psi_full_avg10_warn: float = 10.0
     mem_psi_full_avg60_error: float = 10.0
     # MemAvailable at or above this % of RAM means a PSI stall is page-cache reclaim
-    # under heavy disk reads, not a shortage: no OOM-risk alert (see evaluate_host).
+    # under heavy disk reads, not a shortage: no alert (see evaluate_host).
     mem_available_plentiful_pct: float = 25.0
     # OOM severity gradient (see evaluate_host): an OOM within this window is a FRESH
     # crisis (error for a python/RMS victim); older-but-still-this-boot downgrades to a

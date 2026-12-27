@@ -45,7 +45,6 @@ CHECK_KEYS = (
     "dropped_frames_live",  # catastrophic LIVE frame loss (mid-night stream failure)
     "oom",                # host OOM-killer fired
     "mem_pressure",       # host memory pressure (PSI) -- the pre-OOM signal
-    "disk_reclaim",       # PSI stall with plenty of RAM available: disk contention
     "udp_rcvbuf_errors",  # host UDP receive-buffer overflows climbing (udp RTSP)
     "nic_errors",         # host NIC RX errors climbing (wire/link)
     "nic_link_slow",      # camera-facing NIC negotiated below its expected speed
@@ -624,22 +623,20 @@ def evaluate_host(metrics, thresholds, disabled=()):
     # running, and `full` climbs past 40% with most of the RAM reclaimable. MemAvailable
     # tells the two apart, as a share of RAM so it means the same on a Pi and a big box.
     # Unknown -> assume it is short, so the pre-OOM alert can never be lost this way.
+    # With plenty available there is no alert at all, sustained or not: it is the box
+    # being busy (the morning's processing does it every day), which nobody can act on,
+    # like CPU and iowait. The PSI figures are still published on the host record.
     total = metrics.get("mem_total_mb")
     plentiful = (avail is not None and bool(total)
                  and 100.0 * avail / total >= thresholds.mem_available_plentiful_pct)
-    if plentiful:
-        # Short spikes are normal during bulk reads; only a sustained stall is reported.
+    if not plentiful:
         if full60 is not None and full60 > thresholds.mem_psi_full_avg60_error:
-            flag(DEGRADED, "disk_reclaim",
-                 "Heavy disk reads: page-cache reclaim stalled %.1f%% over 60s%s "
-                 "(disk contention, not an OOM risk)" % (full60, avail_txt))
-    elif full60 is not None and full60 > thresholds.mem_psi_full_avg60_error:
-        flag(ERROR, "mem_pressure",
-             "Sustained memory pressure: %.1f%% full-stall over 60s%s (OOM risk)"
-             % (full60, avail_txt))
-    elif full10 is not None and full10 > thresholds.mem_psi_full_avg10_warn:
-        flag(DEGRADED, "mem_pressure",
-             "Memory pressure: %.1f%% full-stall over 10s%s" % (full10, avail_txt))
+            flag(ERROR, "mem_pressure",
+                 "Sustained memory pressure: %.1f%% full-stall over 60s%s (OOM risk)"
+                 % (full60, avail_txt))
+        elif full10 is not None and full10 > thresholds.mem_psi_full_avg10_warn:
+            flag(DEGRADED, "mem_pressure",
+                 "Memory pressure: %.1f%% full-stall over 10s%s" % (full10, avail_txt))
 
     # UDP receive-buffer overflows climbing (kernel-dropped RTSP datagrams; the
     # host-level analogue of dropped frames). Rate-based: a null rate (first

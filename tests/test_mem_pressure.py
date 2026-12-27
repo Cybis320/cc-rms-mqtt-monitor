@@ -27,13 +27,13 @@ def test_sustained_stall_with_low_memory_is_oom_risk():
 def test_small_host_uses_the_share_of_ram():
     # 400 MB of 2 GB is short, 1 GB of 2 GB is not.
     assert _host(40.0, 30.0, 400, total=2000)[0] == health.ERROR
-    assert _host(40.0, 30.0, 1000, total=2000)[0] == health.DEGRADED
+    assert _host(40.0, 30.0, 1000, total=2000) == (health.OK, [])
 
 
-def test_sustained_stall_with_plenty_available_is_disk_contention():
-    status, problems = _host(43.0, 30.0, 22000)
-    assert status == health.DEGRADED
-    assert len(problems) == 1 and "not an OOM risk" in problems[0]
+def test_sustained_stall_with_plenty_available_is_not_alerted():
+    # Page-cache reclaim under heavy disk reads: busy, not broken.
+    assert _host(43.0, 30.0, 22000) == (health.OK, [])
+    assert _host(90.0, 80.0, 8000) == (health.OK, [])
 
 
 def test_short_spike_flagged_only_when_memory_is_short():
