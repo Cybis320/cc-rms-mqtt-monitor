@@ -592,8 +592,18 @@ _LOADER_PATTERNS = (
 # "2026/07/14 05:10:01-INFO-Logger-line:264 - ...".
 _INFO_LEVEL_RE = re.compile(r"-(?:INFO|DEBUG)-")
 
+# A traceback RMS caught and wrote down itself. Reprocess wraps each optional step of
+# the morning's processing (calibration report, shower association, flux files, flat,
+# timelapse, ...) in try/except and logs the failure as ONE line at DEBUG:
+#   ...-DEBUG-Reprocess-line:280 - ['Traceback (most recent call last):\n', '  File ...
+# Processing carries on, so it is not a fatal -- and after an overcast night, with no
+# stars to work on, some step fails this way every morning. A traceback that really
+# stops RMS is never on a DEBUG line: uncaught, it is printed bare (no level field).
+_DEBUG_LEVEL_RE = re.compile(r"-DEBUG-")
+_TRACEBACK_RE = re.compile(r"Traceback \(most recent call last\)")
+
 _FATAL_PATTERNS = [
-    re.compile(r"Traceback \(most recent call last\)"),
+    _TRACEBACK_RE,
     re.compile(r"\bModuleNotFoundError\b"),
     re.compile(r"\bImportError\b"),
     re.compile(r"Segmentation fault|core dumped"),
@@ -614,12 +624,17 @@ def _fatal_match(line):
 
     A loader diagnostic on an INFO/DEBUG line is an optional-plugin probe miss, not
     a failure, so it is skipped -- but the scan CONTINUES, so an INFO line that also
-    carries a real fatal (ImportError, segfault, ...) still counts."""
+    carries a real fatal (ImportError, segfault, ...) still counts. The same goes for
+    a traceback RMS caught and logged at DEBUG (see _DEBUG_LEVEL_RE): the traceback
+    alone is not a fatal, a caught ImportError or MemoryError in it still is."""
     demote = _INFO_LEVEL_RE.search(line) is not None
+    caught = _DEBUG_LEVEL_RE.search(line) is not None
     for pattern in _FATAL_PATTERNS:
         if not pattern.search(line):
             continue
         if demote and pattern in _LOADER_PATTERNS:
+            continue
+        if caught and pattern is _TRACEBACK_RE:
             continue
         return pattern
     return None
@@ -797,6 +812,35 @@ def _benign_by_value(line):
     return abs(x) <= limit and abs(y) <= limit
 
 
+# ApplyRecalibrate's "No FF entries in CALSTARS - skipping recalibration": not one star
+# was extracted all night. After an overcast night that is the weather, and it was the
+# largest cloud-driven alert (39 in one week, 37 of them after a night with no stars
+# at all). It is counted apart from the other warnings (collect_logs) and joins them
+# only when the night's own real-time star counts say the sky was NOT overcast
+# (_fold_calstars_empty) -- stars seen all night and still an empty CALSTARS is a fault.
+_CALSTARS_EMPTY_RE = re.compile(r"No FF entries in CALSTARS")
+# The most stars any one FF may have shown for the night to count as overcast. The
+# nights behind those alerts peaked at 0 (36 of 39), 1, 8 and 12; the same stations
+# reach 40-400 on a clear night.
+OVERCAST_STARS_MAX = 20
+
+
+def _fold_calstars_empty(metrics):
+    """Count the empty-CALSTARS warnings as warnings unless the night was overcast.
+
+    Unknown (no star count logged before the warning: a rotated log, a reprocessed
+    older folder) -> counted, so the warning is never lost for lack of evidence."""
+    count = metrics.get("calstars_empty_count") or 0
+    if not count:
+        return
+    peak = metrics.get("calstars_empty_stars_max")
+    if peak is not None and peak < OVERCAST_STARS_MAX:
+        return
+    metrics["warning_count"] = (metrics.get("warning_count") or 0) + count
+    if not metrics.get("last_warning"):
+        metrics["last_warning"] = metrics.get("last_calstars_empty_warning")
+
+
 def _compile_warning_ignore(extra):
     pats = _DEFAULT_WARNING_IGNORE + list(extra or [])
     return re.compile("|".join("(?:%s)" % p for p in pats))
@@ -911,6 +955,10 @@ def collect_logs(station, max_lines, warning_ignore=None, now=None, window_s=Non
         "last_error": None,
         "warning_count": 0,
         "last_warning": None,
+        # "No FF entries in CALSTARS" warnings, kept out of warning_count until
+        # collect_station knows whether the night was overcast (_fold_calstars_empty).
+        "calstars_empty_count": 0,
+        "last_calstars_empty_warning": None,
         "last_watchdog_event": None,
         "buffer_fill_pct": None,
         "buffer_fill_max_recent": None,
@@ -962,8 +1010,12 @@ def collect_logs(station, max_lines, warning_ignore=None, now=None, window_s=Non
         # WARNING-level lines that are neither fatal nor a known-benign pattern.
         if (in_window and not is_fatal and _WARNING_RE.search(line)
                 and not ignore_re.search(line) and not _benign_by_value(line)):
-            result["warning_count"] += 1
-            result["last_warning"] = redact(line.strip())[:300]
+            if _CALSTARS_EMPTY_RE.search(line):
+                result["calstars_empty_count"] += 1
+                result["last_calstars_empty_warning"] = redact(line.strip())[:300]
+            else:
+                result["warning_count"] += 1
+                result["last_warning"] = redact(line.strip())[:300]
 
         if in_window and _WATCHDOG_RE.search(line):
             result["last_watchdog_event"] = redact(line.strip())[:300]
@@ -1248,6 +1300,11 @@ def collect_capture_events(station, now=None):
                                    skipped that frame (it logs "Detected stars: 0",
                                    but the field was actually too rich to count, so
                                    0 would mislead). None until the first FF.
+      calstars_empty_stars_max  -- the most stars any one FF showed in the night
+                                   that ended in the last "No FF entries in
+                                   CALSTARS" warning (None: no such warning, or no
+                                   star count logged before it). Under
+                                   OVERCAST_STARS_MAX = the night was overcast.
       capture_backend           -- actual capture backend (gst/cv2) from the init
                                    marker. RMS logs it ONCE at capture start, so it
                                    must be read from the whole log, not a short tail
@@ -1266,6 +1323,7 @@ def collect_capture_events(station, now=None):
     result = {"disconnects_session": None, "disconnects_scheduled_session": None,
               "disconnects_unplanned_session": None, "watchdog_restarts_session": None,
               "meteors_session": None, "stars_recent": None,
+              "calstars_empty_stars_max": None,
               "capture_backend": None, "processing_active": None,
               "processing_kind": None, "processing_dir": None,
               "processing_age_s": None}
@@ -1278,6 +1336,8 @@ def collect_capture_events(station, now=None):
     overflow_cap = None   # set by an overflow line; consumed by the next star line
     proc_kind, proc_dir, proc_ts = None, None, None
     data_dir = None       # last session dir logged; the dawn run processes it
+    night_peak = None     # most stars in one FF since the last processing run ended
+    empty_peak = None     # night_peak as it stood at the last empty-CALSTARS warning
     try:
         with open(log_path, errors="replace") as fh:
             for line in fh:
@@ -1289,6 +1349,10 @@ def collect_capture_events(station, now=None):
                 # both, and the reprocess error line contains "reprocess" too.
                 if _PROC_END_RE.search(line):
                     proc_kind, proc_dir, proc_ts = None, None, None
+                    night_peak = None            # the next night starts from nothing
+                    continue
+                if _CALSTARS_EMPTY_RE.search(line):
+                    empty_peak = night_peak
                     continue
                 m = _PROC_REPROCESS_START_RE.search(line)
                 if m:
@@ -1338,6 +1402,8 @@ def collect_capture_events(station, now=None):
                     # An overflow frame logs "Detected stars: 0"; report ">cap"
                     # instead so a too-rich field isn't shown as zero stars.
                     stars = ">%d" % overflow_cap if (overflow_cap and n == 0) else n
+                    seen = overflow_cap if (overflow_cap and n == 0) else n
+                    night_peak = seen if night_peak is None else max(night_peak, seen)
                     overflow_cap = None   # consumed
     except (IOError, OSError):
         return result
@@ -1351,6 +1417,7 @@ def collect_capture_events(station, now=None):
     result["watchdog_restarts_session"] = wd
     result["meteors_session"] = met
     result["stars_recent"] = stars
+    result["calstars_empty_stars_max"] = empty_peak
     result["capture_backend"] = backend
     result["processing_active"] = proc_kind is not None
     result["processing_kind"] = proc_kind
@@ -1739,6 +1806,7 @@ def collect_station(station, max_log_lines, now=None, warning_ignore=None,
     if not metrics.get("fatal_error_count"):
         metrics.update(collect_journal_fatal(station, metrics.get("main_pid")))
     metrics.update(collect_capture_events(station, now))
+    _fold_calstars_empty(metrics)
     # Processing runs INSIDE the StartCapture process: a crash mid-processing
     # leaves the log ending "in processing" forever, so no live process means the
     # run is over (its unfinished folder will surface as a startup reprocess).

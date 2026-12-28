@@ -76,7 +76,7 @@ the human-readable text.
 | `backend_fallback` | degraded | configured `media_backend: gst` but the log shows capture running on OpenCV (`cv2`) — GStreamer didn't start | — |
 | `timelapse_missing` | degraded | a completed frame session's ffmpeg failed — its `_frametimes.json` exists but no `_frames_timelapse.mp4` | `timelapse_grace_s` (1h) |
 | `timelapse_overdue` | degraded | saving frames but no `_frames_timelapse.mp4` (the day-frames timelapse in `FramesFiles/`, **not** the night `CapturedFiles` timelapse) produced in ages — generation not running at all; latitude-independent | `timelapse_max_age_s` (30h) |
-| `log_fatal` | error | `Traceback`/`ImportError`/`cannot open shared object`/`undefined symbol`/segfault/Cython-build-failure in the RMS log **or** the capture's systemd-journal tail (the latter catches startup crashes that die before RMS logging starts). Loader lines (`cannot open shared object`, `undefined symbol`) are **ignored at INFO/DEBUG level** — RMS pipes GStreamer/GLib through its logger at INFO, and GStreamer's probes for *optional* plugins (e.g. the CUDA plugin looking for `libnvrtc.so` on a box with no NVIDIA stack) log exactly that wording while nothing is broken | — |
+| `log_fatal` | error | `Traceback`/`ImportError`/`cannot open shared object`/`undefined symbol`/segfault/Cython-build-failure in the RMS log **or** the capture's systemd-journal tail (the latter catches startup crashes that die before RMS logging starts). Loader lines (`cannot open shared object`, `undefined symbol`) are **ignored at INFO/DEBUG level** — RMS pipes GStreamer/GLib through its logger at INFO, and GStreamer's probes for *optional* plugins (e.g. the CUDA plugin looking for `libnvrtc.so` on a box with no NVIDIA stack) log exactly that wording while nothing is broken. A traceback RMS **caught and logged at DEBUG** (the `Reprocess` optional steps) is not a fatal: processing carried on. | — |
 | `log_warning` | degraded | actionable `WARNING`-level lines in the log tail (benign ones filtered — see below) | `log_warning_warn` (1 = any) |
 | `watchdog` | degraded | RMS `WATCHDOG: died/stale/Restarting` event | — |
 | `disk_low` | degraded / error | data partition free space low / critical | `disk_free_warn_gb` (20) / `disk_free_error_gb` (5) |
@@ -125,6 +125,10 @@ already covered by the `dropped_frames` check), and `Fewer than N images found,
 cannot create timelapse` (a tiny day/night-transition frame session), and `too
 many sporadics per hour` (a Flux meteor-rate QC skip — science pipeline, not
 station health). Add your own patterns with `log_warning_ignore` (regex).
+`No FF entries in CALSTARS - skipping recalibration` is not raised after an
+overcast night: when no FF of that night showed 20 stars or more in the real-time
+star counts, an empty CALSTARS is the weather. With stars seen that night, or
+with no star count to judge by, it still alerts.
 Genuinely actionable warnings
 (camera-switch / upload / ffmpeg / reboot failures, …) still alert.
 
